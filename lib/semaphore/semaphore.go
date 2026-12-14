@@ -40,7 +40,9 @@ func (s *Semaphore) TakeWithContext(ctx context.Context, size int) error {
 	select {
 	case <-done:
 	case <-ctx.Done():
+		s.mut.Lock()
 		s.cond.Broadcast()
+		s.mut.Unlock()
 		<-done
 	}
 	return err
@@ -63,6 +65,11 @@ func (s *Semaphore) takeInner(ctx context.Context, size int) error {
 		size = s.max
 	}
 	for size > s.available {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
 		s.cond.Wait()
 		select {
 		case <-ctx.Done():
@@ -120,9 +127,14 @@ func (s *Semaphore) Available() int {
 type MultiSemaphore []*Semaphore
 
 func (s MultiSemaphore) TakeWithContext(ctx context.Context, size int) error {
-	for _, limiter := range s {
+	for i, limiter := range s {
 		if limiter != nil {
 			if err := limiter.TakeWithContext(ctx, size); err != nil {
+				for j := i - 1; j >= 0; j-- {
+					if s[j] != nil {
+						s[j].Give(size)
+					}
+				}
 				return err
 			}
 		}
